@@ -1,8 +1,8 @@
 #!/bin/bash
-# Starts Planner in the background (if it isn't running) and opens it in your browser.
+# Starts Ataraxia in the background (if it isn't running) and opens it in your browser.
 cd "$(dirname "$0")" || exit 1
 URL="http://localhost:4848"
-LOG="$HOME/Library/Logs/Planner.log"
+LOG="$HOME/Library/Logs/Ataraxia.log"
 up() { curl -s -m 2 "$URL/api/ping" | grep -q '"brief"'; }
 if ! up; then
   nohup /usr/bin/python3 -u server.py >>"$LOG" 2>&1 &
@@ -10,7 +10,7 @@ if ! up; then
 fi
 if up; then
   [ -n "$PLANNER_NO_OPEN" ] || open "$URL"
-  echo "Planner is running at $URL. You can close this window."
+  echo "Ataraxia is running at $URL. You can close this window."
 else
-  echo "Planner didn't start. The last messages were:"; tail -5 "$LOG"
+  echo "Ataraxia didn't start. The last messages were:"; tail -5 "$LOG"
 fi

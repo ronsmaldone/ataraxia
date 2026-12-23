@@ -1,4 +1,4 @@
-// Planner's Mac window. The planner itself is served by server.py; this shows it and starts it if needed.
+// Ataraxia's Mac window. The planner itself is served by server.py; this shows it and starts it if needed.
 import AppKit
 import WebKit
 
@@ -20,7 +20,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         web.uiDelegate = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Planner"
+        window.title = "Ataraxia"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 420, height: 480)
         window.contentView = web
@@ -64,25 +64,25 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
     func startServer() {
         guard let script = Bundle.main.path(forResource: "server", ofType: "py", inDirectory: "planner") else { return }
-        let log = NSHomeDirectory() + "/Library/Logs/Planner.log"
+        let log = NSHomeDirectory() + "/Library/Logs/Ataraxia.log"
         if !FileManager.default.fileExists(atPath: log) { FileManager.default.createFile(atPath: log, contents: nil) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         p.arguments = ["-B", "-u", script] // -B: writing caches into the app would break its signature
         if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); p.standardOutput = h; p.standardError = h }
-        try? p.run() // keeps running after Planner quits, so reminders still arrive
+        try? p.run() // keeps running after Ataraxia quits, so reminders still arrive
     }
 
     func failed() {
         let a = NSAlert()
-        a.messageText = "Planner couldn't start"
-        a.informativeText = "Details are in Library/Logs/Planner.log in your home folder. Your data hasn't been changed."
+        a.messageText = "Ataraxia couldn't start"
+        a.informativeText = "Details are in Library/Logs/Ataraxia.log in your home folder. Your data hasn't been changed."
         a.addButton(withTitle: "Try Again")
         a.addButton(withTitle: "Quit")
         if a.runModal() == .alertFirstButtonReturn { connect() } else { NSApp.terminate(nil) }
     }
 
-    // MARK: what Planner needs
+    // MARK: what Ataraxia needs
 
     func hasPython() -> Bool {
         // /usr/bin/python3 is only a placeholder until Apple's command line tools are installed.
@@ -98,8 +98,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     }
     func askForPython() {
         let a = NSAlert()
-        a.messageText = "Planner needs Apple's command line tools"
-        a.informativeText = "They're free from Apple and include Python, which Planner runs on. Click Install, follow Apple's steps, then come back and click Continue."
+        a.messageText = "Ataraxia needs Apple's command line tools"
+        a.informativeText = "They're free from Apple and include Python, which Ataraxia runs on. Click Install, follow Apple's steps, then come back and click Continue."
         a.addButton(withTitle: "Install")
         a.addButton(withTitle: "Continue")
         a.addButton(withTitle: "Quit")
@@ -141,15 +141,15 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     }
     func loginProblem() {
         let a = NSAlert(); a.messageText = "That setting couldn't be changed"
-        a.informativeText = "Check that Planner is allowed in System Settings, under General, Login Items & Extensions."
+        a.informativeText = "Check that Ataraxia is allowed in System Settings, under General, Login Items & Extensions."
         a.runModal()
     }
     func offerLogin() {
         guard !startsAtLogin, !UserDefaults.standard.bool(forKey: "askedAboutLogin") else { return }
         UserDefaults.standard.set(true, forKey: "askedAboutLogin")
         let a = NSAlert()
-        a.messageText = "Start Planner's reminders when you log in?"
-        a.informativeText = "This lets reminders and the Monday 8 am summary arrive even when Planner is closed. You can change it later in the Planner menu."
+        a.messageText = "Start Ataraxia's reminders when you log in?"
+        a.informativeText = "This lets reminders and the Monday 8 am summary arrive even when Ataraxia is closed. You can change it later in the Ataraxia menu."
         a.addButton(withTitle: "Start at Login")
         a.addButton(withTitle: "Not Now")
         a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { self.setLogin(true) { ok in if !ok { self.loginProblem() } } } }
@@ -194,10 +194,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         func item(_ t: String, _ s: Selector, _ k: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.keyEquivalentModifierMask = mods; return i
         }
-        _ = add("Planner", [item("About Planner", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(), loginItem, .separator(),
-                            item("Hide Planner", #selector(NSApplication.hide(_:)), "h"),
+        _ = add("Ataraxia", [item("About Ataraxia", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(), loginItem, .separator(),
+                            item("Hide Ataraxia", #selector(NSApplication.hide(_:)), "h"),
                             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
-                            item("Quit Planner", #selector(NSApplication.terminate(_:)), "q")])
+                            item("Quit Ataraxia", #selector(NSApplication.terminate(_:)), "q")])
         _ = add("Edit", [item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(),
                          item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
                          item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a")])
@@ -205,7 +205,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                          item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])])
         NSApp.windowsMenu = add("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
                                            item("Close", #selector(NSWindow.performClose(_:)), "w"),
-                                           item("Show Planner", #selector(showWindow), "0")])
+                                           item("Show Ataraxia", #selector(showWindow), "0")])
         return bar
     }
 }

@@ -167,14 +167,14 @@ function render() {
   if (!state) return;
   keepUi();
   const now = today(), late = L.items(state).filter(i => L.late(i, now)).length, rem = L.reminders(state, now);
-  $('#rail').innerHTML = `<div class="brand">Planner</div>${Object.entries(VIEWS).map(([k, l]) => `${k === 'tasks' ? '<div class="rule"></div>' : ''}<button type="button" data-act="view" data-v="${k}" title="${l}" ${ui.view === k ? 'aria-current="page"' : ''}>${icon(k)}<span class="lbl">${l}</span>${k === 'week' && late ? `<span class="count" title="${late} overdue">${late}</span>` : ''}</button>`).join('')}
+  $('#rail').innerHTML = `<div class="brand">Ataraxia</div>${Object.entries(VIEWS).map(([k, l]) => `${k === 'tasks' ? '<div class="rule"></div>' : ''}<button type="button" data-act="view" data-v="${k}" title="${l}" ${ui.view === k ? 'aria-current="page"' : ''}>${icon(k)}<span class="lbl">${l}</span>${k === 'week' && late ? `<span class="count" title="${late} overdue">${late}</span>` : ''}</button>`).join('')}
     <div class="grow"></div><button type="button" popovertarget="bell" title="Reminders">${icon('bell')}<span class="lbl">Reminders</span>${rem.length ? `<span class="count plain">${rem.length}</span>` : ''}</button>
     <button type="button" data-act="settings" title="Settings">${icon('settings')}<span class="lbl">Settings</span></button>`;
   $('#bell').innerHTML = `<h2>Reminders</h2>${rem.map(i => `<div class="item">${check(i)}<div class="grow"><button type="button" class="name" data-act="edit" data-id="${i.taskId}">${esc(i.title)}</button><small>Due ${near(i.due).replace(/^T/, 't')}${i.sub ? ` · Part of ${esc(i.parent)}` : ''}</small></div><button type="button" class="link" data-act="dismiss" data-k="${esc(`${i.id}|${i.due}|${i.remindDays}`)}">Dismiss</button></div>`).join('') || '<p class="muted" style="padding-top:6px">No reminders right now. They show up here, and as a Mac notification at 8 am, the number of days ahead you set on each task.</p>'}`;
 
   const el = document.activeElement, focus = el && el.id && $('#main').contains(el) ? el.id : null;
   const keep = $('#main [data-keep]'), pos = keep && keep.dataset.keep, top = keep && keep.scrollTop, left = keep && keep.scrollLeft;
-  $('#main').innerHTML = (offline ? '<div class="banner bad">Planner isn’t running, so changes aren’t being saved yet. Reopen Planner and they’ll save by themselves.</div>' : '') + DRAW[ui.view]();
+  $('#main').innerHTML = (offline ? '<div class="banner bad">Ataraxia isn’t running, so changes aren’t being saved yet. Reopen Ataraxia and they’ll save by themselves.</div>' : '') + DRAW[ui.view]();
   const again = $('#main [data-keep]');
   if (again && again.dataset.keep === pos) { again.scrollTop = top; again.scrollLeft = left; }
   else if (again && again.classList.contains('week')) again.scrollTop = 7 * 46 - 8;
@@ -468,8 +468,8 @@ const ACT = {
   editType: e => { const t = state.types.find(t => t.id === e.dataset.id); if (t) openEditor({ kind: 'type', isNew: false, d: clone(t) }); },
   fillType: e => { const ty = state.types.find(t => t.id === e.dataset.id), adds = Object.fromEntries(missing(ty).map(t => [t.id, L.fromType(ty, t.due, today(), uid).filter(s => !t.subtasks.some(k => k.title === s.title)).map(({ auto, daysBefore, ...s }) => s)])); withUndo(`Added the missing sub-tasks to ${plural(Object.keys(adds).length, 'task')}.`, s => s.tasks.forEach(t => { if (adds[t.id]) t.subtasks.push(...clone(adds[t.id])); })); },
   settings: () => openEditor({ kind: 'settings', isNew: false, d: clone(state.settings) }),
-  testNote: async () => { try { const r = await api('/api/test-notification', {}); toast(r.data.ok ? 'Sent. If nothing appeared, allow notifications for Script Editor in System Settings, under Notifications.' : 'The Mac refused the notification.', { ms: 9000 }); } catch { toast('Planner isn’t running.'); } },
-  backup: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' })); a.download = `planner-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
+  testNote: async () => { try { const r = await api('/api/test-notification', {}); toast(r.data.ok ? 'Sent. If nothing appeared, allow notifications for Script Editor in System Settings, under Notifications.' : 'The Mac refused the notification.', { ms: 9000 }); } catch { toast('Ataraxia isn’t running.'); } },
+  backup: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' })); a.download = `ataraxia-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   // inside the editor
   cancel: tryClose, remove: removeCurrent,
   swap: e => { if (e.dataset.v === ed.kind) return; const d = ed.d, title = d.title, date = d.date || d.due, time = d.start ?? d.time; newItem(e.dataset.v, { date, time }); ed.d.title = title; drawEditor('.title'); },
@@ -595,5 +595,5 @@ function cheer(main, at, title) {
     else render();
     setInterval(ping, 20000);
     addEventListener('focus', ping); // catch up at once after being in the background
-  } catch (e) { console.error(e); $('#main').innerHTML = '<p class="empty">Planner isn’t running. Reopen Planner, then reload this page.</p>'; }
+  } catch (e) { console.error(e); $('#main').innerHTML = '<p class="empty">Ataraxia isn’t running. Reopen Ataraxia, then reload this page.</p>'; }
 })();

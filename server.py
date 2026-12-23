@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planner: a small local server. Stores data in a JSON file and sends macOS notifications.
+"""Ataraxia: a small local server. Stores data in a JSON file and sends macOS notifications.
 
 Standard library only. Listens on this computer only (127.0.0.1).
 """
@@ -154,7 +154,7 @@ class Store:
                     return state
             except (OSError, ValueError):
                 continue
-        sys.exit("Planner could not read %s and found no usable backup. Nothing was changed." % self.path)
+        sys.exit("Ataraxia could not read %s and found no usable backup. Nothing was changed." % self.path)
 
     @staticmethod
     def _write(path, value):
@@ -231,7 +231,7 @@ def valid_state(s):
 def notify(title, body):
     # Text goes in as arguments, so task names can't be read as script.
     r = subprocess.run(["osascript", "-e", "on run argv", "-e",
-                        'display notification (item 2 of argv) with title "Planner" subtitle (item 1 of argv) sound name "Glass"',
+                        'display notification (item 2 of argv) with title "Ataraxia" subtitle (item 1 of argv) sound name "Glass"',
                         "-e", "end run", title, body], capture_output=True, text=True)
     if r.returncode:
         print("Notification failed:", r.stderr.strip())
@@ -316,14 +316,14 @@ def make_handler(store, port):
                 rev = store.save(body, body["rev"])
                 return self.reply(409, {"error": "Changed elsewhere"}) if rev is None else self.reply(200, {"rev": rev})
             if self.path == "/api/test-notification":
-                return self.reply(200, {"ok": notify("Test", "Notifications from Planner are working.")})
+                return self.reply(200, {"ok": notify("Test", "Notifications from Ataraxia are working.")})
             self.reply(404, {"error": "Not found"})
 
     return Handler
 
 
 def main():
-    p = argparse.ArgumentParser(description="Planner")
+    p = argparse.ArgumentParser(description="Ataraxia")
     p.add_argument("--port", type=int, default=4848)
     p.add_argument("--data", default=str(DEFAULT_DATA), help="folder for the data file")
     p.add_argument("--quiet", action="store_true", help="no notifications (for testing)")
@@ -332,13 +332,13 @@ def main():
     try:
         server = ThreadingHTTPServer(("127.0.0.1", a.port), BaseHTTPRequestHandler)
     except OSError as e:
-        sys.exit("Could not use port %d (%s). Planner may already be running." % (a.port, e.strerror))
+        sys.exit("Could not use port %d (%s). Ataraxia may already be running." % (a.port, e.strerror))
     store = Store(a.data)
     server.RequestHandlerClass = make_handler(store, a.port)
     server.daemon_threads = True
     if not a.quiet:
         threading.Thread(target=scheduler, args=(store, a.port), daemon=True).start()
-    print("Planner is running at http://localhost:%d  (data: %s)" % (a.port, a.data), flush=True)
+    print("Ataraxia is running at http://localhost:%d  (data: %s)" % (a.port, a.data), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

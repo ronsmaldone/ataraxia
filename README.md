@@ -1,4 +1,4 @@
-# Planner
+# Ataraxia
 
 A personal project planner for the Mac: a calendar for appointments and tasks, a task timeline, and a weekly checklist sorted by priority. It runs entirely on your own computer.
 
@@ -12,16 +12,18 @@ A personal project planner for the Mac: a calendar for appointments and tasks, a
 
 Needs macOS 14 or later.
 
-1. Download **Planner.dmg** from the [latest release](https://github.com/ronsmaldone/planner/releases/latest), open it, and drag Planner to Applications.
-2. Open Planner. macOS will say it can't verify the app, because it isn't registered with Apple. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
-3. If Planner asks for Apple's command line tools (free, and needed to run it), click **Install**.
-4. Choose **Start at Login** when asked, so reminders arrive even when Planner is closed. You can change this later in the Planner menu.
+1. Download **Ataraxia.dmg** from the [latest release](https://github.com/ronsmaldone/planner/releases/latest), open it, and drag Ataraxia to Applications.
+2. Open Ataraxia. macOS will say it can't verify the app, because it isn't registered with Apple. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
+3. If Ataraxia asks for Apple's command line tools (free, and needed to run it), click **Install**.
+4. Choose **Start at Login** when asked, so reminders arrive even when Ataraxia is closed. You can change this later in the Ataraxia menu.
 
-To uninstall, turn off **Start at Login** in the Planner menu, quit, and move Planner to the Trash. Your data stays in the folder below until you delete it.
+Ataraxia was called Planner in version 1.0. If you have that version, move the old Planner app to the Trash; your data and settings carry over.
+
+To uninstall, turn off **Start at Login** in the Ataraxia menu, quit, and move Ataraxia to the Trash. Your data stays in the folder below until you delete it.
 
 ## Build it yourself
 
-`mac/build.sh` makes `Planner.app`, and `mac/installer.sh` makes `Planner.dmg`. To use Planner in a browser without the app, double-click **Start Planner.command** and go to http://localhost:4848.
+`mac/build.sh` makes `Ataraxia.app`, and `mac/installer.sh` makes `Ataraxia.dmg`. To use Ataraxia in a browser without the app, double-click **Start Ataraxia.command** and go to http://localhost:4848.
 
 ## Good to know
 
