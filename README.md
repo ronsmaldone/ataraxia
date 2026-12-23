@@ -13,7 +13,7 @@ A personal project planner for the Mac: a calendar for appointments and tasks, a
 
 Needs macOS 14 or later.
 
-1. Download **Ataraxia.dmg** from the [latest release](https://github.com/ronsmaldone/planner/releases/latest), open it, and drag Ataraxia to Applications.
+1. Download **Ataraxia.dmg** from the [latest release](https://github.com/ronsmaldone/ataraxia/releases/latest), open it, and drag Ataraxia to Applications.
 2. Open Ataraxia. macOS will say it can't verify the app, because it isn't registered with Apple. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
 3. If Ataraxia asks for Apple's command line tools (free, and needed to run it), click **Install**.
 4. Choose **Start at Login** when asked, so reminders arrive even when Ataraxia is closed. You can change this later in the Ataraxia menu.
