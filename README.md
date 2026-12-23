@@ -2,9 +2,10 @@
 
 A personal project planner for the Mac: a calendar for appointments and tasks, a task timeline, and a weekly checklist sorted by priority. It runs entirely on your own computer.
 
-- One-time and repeating appointments, with prep and follow-up tasks attached
+- One-time and repeating appointments, with prep and follow-up tasks that repeat along with them
 - Tasks with sub-tasks, each with its own due date, reminder and priority (1 to 3, warm to cool colors)
-- Task types that fill in standard sub-tasks and reminders
+- Task types that fill in standard sub-tasks and reminders, before and after, for tasks and appointments
+- A parchment and brass steampunk look
 - A Monday 8 am summary and reminders as Mac notifications
 - Overdue tasks stay at the top until they're done or moved
 

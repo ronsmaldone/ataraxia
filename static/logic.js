@@ -79,15 +79,106 @@ L.reminders = (state, today) => L.items(state).filter(i => !i.done && i.remindDa
   && L.diff(i.due, today) <= i.remindDays && !(state.dismissed || {})[`${i.id}|${i.due}|${i.remindDays}`])
   .sort((a, b) => a.due.localeCompare(b.due) || L.byUrgency(a, b));
 
-// A type's standard sub-tasks, dated back from the main due date but never earlier than today.
+// A type's standard sub-tasks, dated from the main due date but never earlier than today.
+// Steps marked phase 'after' count forward from it; daysBefore is then the number of days after.
 L.templateDue = (due, daysBefore, today) => {
   const d = L.add(due, -daysBefore);
   return d < today && due >= today ? today : d;
 };
+L.back = s => s.phase === 'after' ? -(s.daysBefore || 0) : s.daysBefore || 0;
 L.fromType = (type, due, today, newId) => type.subtasks.map(s => ({
-  id: newId(), title: s.title, priority: s.priority || null, due: L.templateDue(due, s.daysBefore || 0, today), time: '',
-  remindDays: s.remindDays ?? null, done: false, doneAt: '', auto: true, daysBefore: s.daysBefore || 0,
+  id: newId(), title: s.title, priority: s.priority || null, due: L.templateDue(due, L.back(s), today), time: '',
+  remindDays: s.remindDays ?? null, done: false, doneAt: '', auto: true, daysBefore: L.back(s),
 }));
+
+/* Pre and post tasks of appointments.
+   A repeating appointment has a plan: one entry per pre or post task, with dates as days from the
+   appointment (off: -3 is three days before). Each date in the series gets its own real task from it,
+   marked planId + occDate, so it can be checked off, edited or skipped without touching the others. */
+L.prepTitle = (phase, title) => `${phase === 'after' ? 'Follow up on' : 'Prepare for'} ${title}`;
+// What tagging an appointment with a type adds: one prep task and one follow-up task. n = days before or after.
+L.apptDrafts = (type, newId) => ['before', 'after'].flatMap(phase => {
+  const subs = type.subtasks.filter(s => (s.phase || 'before') === phase);
+  if (!subs.length && (phase === 'after' || type.subtasks.length)) return [];
+  return [{ id: newId(), auto: true, phase, title: '', priority: type.priority, remindDays: type.remindDays ?? null,
+    n: phase === 'after' ? Math.max(...subs.map(s => s.daysBefore || 0)) : 0,
+    subtasks: subs.map(s => ({ id: newId(), title: s.title, priority: s.priority || null, remindDays: s.remindDays ?? null, n: s.daysBefore || 0 })) }];
+});
+L.draftPlan = (d, apptTitle, from) => {
+  const sign = d.phase === 'after' ? 1 : -1;
+  return { id: d.id, phase: d.phase, title: d.title.trim() || L.prepTitle(d.phase, apptTitle), notes: '', priority: d.priority, remindDays: d.remindDays, time: '', typeId: '', off: sign * d.n || 0, from,
+    subtasks: d.subtasks.filter(s => s.title.trim()).map(s => ({ id: s.id, title: s.title.trim(), priority: s.priority, remindDays: s.remindDays, time: '', off: sign * s.n || 0 })) };
+};
+L.planTask = (a, p, occ, today) => {
+  const id = `${p.id}@${occ}`, due = off => L.templateDue(occ, -off, today); // the same id in every window, so nothing is added twice
+  return { id, planId: p.id, apptId: a.id, occDate: occ, phase: p.phase, title: p.title, notes: p.notes || '', priority: p.priority, due: due(p.off), off: p.off, time: p.time || '', remindDays: p.remindDays, typeId: p.typeId || '', done: false, doneAt: '',
+    subtasks: p.subtasks.map(s => ({ id: `${id}/${s.id}`, tpl: s.id, title: s.title, priority: s.priority || null, due: due(s.off), off: s.off, time: s.time || '', remindDays: s.remindDays, done: false, doneAt: '' })) };
+};
+L.key = t => `${t.planId}|${t.occDate}`;
+// Adds the missing tasks for every date up to `to`, and always for the next date. Returns how many.
+L.fill = (s, to, today, dry) => {
+  const have = new Set(s.tasks.filter(t => t.planId).map(L.key)), out = [];
+  for (const a of s.appointments) if (L.repeats(a)) for (const p of a.plan || []) {
+    const lead = Math.max(0, -p.off, ...p.subtasks.map(k => -k.off)), from = p.from > today ? p.from : today;
+    const step = { daily: 1, weekly: 7, yearly: 366 }[a.recur.freq] || 31;
+    const end = [L.add(to, lead), L.add(from, step * Math.max(1, a.recur.interval || 1))].sort()[1];
+    for (const occ of L.occurrences(a, from, end)) {
+      const k = `${p.id}|${occ}`;
+      if (!have.has(k) && !(a.skips || []).includes(k)) out.push(L.planTask(a, p, occ, today));
+    }
+  }
+  if (!dry) s.tasks.push(...out);
+  return out.length;
+};
+const untouched = t => t.planId && !t.own && !t.done && !t.subtasks.some(k => k.done);
+// Makes this date's version of a task the one used from here on. Finished and separately edited dates stay.
+L.carry = (s, t, today) => {
+  const a = s.appointments.find(x => x.id === t.apptId); if (!a) return;
+  const off = x => x.off ?? L.diff(x.due, t.occDate), old = (a.plan ||= []).findIndex(p => p.id === t.planId);
+  t.planId ||= 'p-' + t.id; delete t.own;
+  t.subtasks.forEach(k => { k.tpl ||= k.id; });
+  const p = { id: t.planId, phase: t.phase || 'before', title: t.title, notes: t.notes || '', priority: t.priority, remindDays: t.remindDays, time: t.time || '', typeId: t.typeId || '', off: off(t), from: old < 0 ? t.occDate : a.plan[old].from,
+    subtasks: t.subtasks.map(k => ({ id: k.tpl, title: k.title, priority: k.priority, remindDays: k.remindDays, time: k.time || '', off: off(k) })) };
+  if (old < 0) a.plan.push(p); else a.plan[old] = p;
+  for (const k of s.tasks) if (k !== t && k.planId === p.id && k.occDate > t.occDate && !k.done && !k.own) {
+    const now = L.planTask(a, p, k.occDate, today), was = k.subtasks;
+    const subs = now.subtasks.map(n => { const w = was.find(x => x.tpl === n.tpl); return w && w.done ? w : w ? { ...n, id: w.id } : n; });
+    Object.assign(k, now, { id: k.id, subtasks: subs.concat(was.filter(w => w.done && !subs.includes(w))) });
+  }
+};
+L.skip = (s, t) => {
+  const a = s.appointments.find(x => x.id === t.apptId);
+  if (a && t.planId) (a.skips ||= []).push(L.key(t));
+  s.tasks = s.tasks.filter(k => k.id !== t.id);
+};
+L.dropPlan = (s, t) => {
+  const a = s.appointments.find(x => x.id === t.apptId);
+  if (a) a.plan = (a.plan || []).filter(p => p.id !== t.planId);
+  s.tasks = s.tasks.filter(k => k.id !== t.id && !(k.planId === t.planId && k.occDate > t.occDate && untouched(k)));
+};
+L.loosen = t => { delete t.off; t.subtasks.forEach(k => { delete k.off; }); }; // its dates no longer follow the appointment
+// After an appointment is saved: line its tasks up with the new dates, repeat rule and name.
+L.resettle = (s, a, old, today) => {
+  if (!old) return;
+  const mine = s.tasks.filter(t => t.apptId === a.id), moved = a.date !== old.date;
+  if (old.title !== a.title) for (const x of [...mine, ...a.plan]) if (x.title === L.prepTitle(x.phase, old.title)) x.title = L.prepTitle(x.phase, a.title);
+  if (!L.repeats(a)) {
+    if (L.repeats(old)) {
+      s.tasks = s.tasks.filter(t => !(t.apptId === a.id && untouched(t) && t.occDate >= today && t.occDate !== a.date));
+      mine.forEach(t => { delete t.planId; delete t.own; }); a.plan = [];
+    } else mine.forEach(t => { t.occDate = a.date; if (moved) L.loosen(t); });
+    return;
+  }
+  if (!L.repeats(old)) {
+    const occ = L.occurrences(a, a.date, L.add(a.date, 800))[0] || a.date;
+    for (const t of mine) if (!t.done) {
+      for (const x of [t, ...t.subtasks]) { x.off ??= L.diff(x.due, old.date); if (occ !== old.date && !x.done) x.due = L.templateDue(occ, -x.off, today); }
+      t.occDate = occ; L.carry(s, t, today);
+    }
+  }
+  if (moved) a.plan.forEach(p => { if (p.from === old.date) p.from = a.date; });
+  s.tasks = s.tasks.filter(t => !(t.apptId === a.id && untouched(t) && t.occDate >= today && !L.occursOn(a, t.occDate)));
+};
 
 L.match = (text, q) => q.toLowerCase().split(/\s+/).filter(Boolean).every(w => text.toLowerCase().includes(w));
 

@@ -22,7 +22,7 @@ const api = async (path, body) => {
   return { status: r.status, data: await r.json() };
 };
 const rebuild = () => { state = clone(base); pending.forEach(f => f(state)); };
-function mutate(fn) { dropUndo(); fn(state); pending.push(fn); render(); flush(); }
+function mutate(fn, quiet) { if (!quiet) dropUndo(); fn(state); pending.push(fn); render(); flush(); }
 async function flush() {
   if (saving || !pending.length) return;
   saving = true;
@@ -33,13 +33,24 @@ async function flush() {
       const r = await api('/api/state', next);
       if (r.status === 200) { base = next; base.rev = r.data.rev; pending = pending.slice(sent); }
       else if (r.status === 409) { base = (await api('/api/state')).data; rebuild(); render(); }
-      else { pending = []; rebuild(); render(); toast(`That change couldn't be saved: ${r.data.error}`); }
+      else { pending = []; noGrow = true; rebuild(); render(); toast(`That change couldn't be saved: ${r.data.error}`); }
       if (offline) { offline = false; render(); }
     }
   } catch { if (!offline) { offline = true; render(); } setTimeout(flush, 3000); }
   saving = false;
 }
 addEventListener('beforeunload', e => { if (pending.length) e.preventDefault(); });
+
+// Repeating appointments get their tasks about six months ahead, or further when you look further.
+let noGrow = false;
+function grow() {
+  const day = today(), [from, n] = calRange();
+  const seen = { calendar: () => L.add(from, n - 1), timeline: () => L.add(ui.tlFrom, ui.tlDays - 1), week: () => L.span(ui.range, day).to }[ui.view]?.() || day;
+  const to = [seen, L.add(day, 190)].sort()[1];
+  if (noGrow || !L.fill(state, to, day, true)) return false;
+  mutate(s => L.fill(s, to, day), true);
+  return true;
+}
 
 let lastDay = today();
 async function ping() {
@@ -74,15 +85,17 @@ function shiftOffer(tasks, delta, withMain) {
   if (!delta || !ids.length) return;
   const by = `${plural(Math.abs(delta), 'day')} ${delta > 0 ? 'later' : 'earlier'}`;
   toast(withMain ? `Its ${plural(ids.length, 'open task and sub-task').replace('task and sub-task', ids.length === 1 ? 'task' : 'tasks and sub-task')} kept the old dates.` : `Its ${plural(ids.length, 'open sub-task')} kept the old dates.`, {
-    ms: 12000, actions: [[`Move ${ids.length === 1 ? 'it' : 'them'} ${by} too`, () => mutate(s => ids.forEach(id => { const { x } = findAny(s, id); if (x) x.due = L.add(x.due, delta); }))]],
+    ms: 12000, actions: [[`Move ${ids.length === 1 ? 'it' : 'them'} ${by} too`, () => mutate(s => ids.forEach(id => { const { x } = findAny(s, id); if (x) { x.due = L.add(x.due, delta); delete x.off; } }))]],
   });
 }
 function setDue(id, due, time) {
   const { t, x } = findAny(state, id); if (!x) return;
-  const delta = L.diff(due, x.due), main = t === x;
-  mutate(s => { const { x } = findAny(s, id); if (x) { x.due = due; if (time !== undefined) x.time = time; } });
+  const delta = L.diff(due, x.due), main = t === x, wasLate = L.late(x, today());
+  mutate(s => { const { t, x } = findAny(s, id); if (x) { x.due = due; delete x.off; if (t.planId) t.own = true; if (time !== undefined) x.time = time; } });
+  if (t.planId && !wasLate) toast('Moved for this date only.', { ms: 12000, actions: [['Do the same on later dates', () => carryOn(t.id)]] });
   if (main) shiftOffer([findTask(state, id)], delta);
 }
+const carryOn = id => { const day = today(); mutate(s => { const t = findTask(s, id); if (t) L.carry(s, t, day); }); };
 async function toggle(id, el) {
   const { t, x } = findAny(state, id); if (!x) return;
   const at = el.getBoundingClientRect(), main = t === x;
@@ -111,21 +124,22 @@ function moveAppt(id, occ, date, start) {
   const set = o => { o.date = date; if (start !== undefined) { o.start = start; o.end = start ? L.clock(Math.min(1439, L.mins(start) + (len || 60))) : ''; } };
   if (delta === 0 && start === undefined) return;
   if (!L.repeats(a)) {
-    mutate(s => { const a = findAppt(s, id); if (a) { set(a); linked(s, id).forEach(t => t.occDate = date); } });
+    mutate(s => { const a = findAppt(s, id); if (a) { set(a); linked(s, id).forEach(t => { t.occDate = date; if (delta) L.loosen(t); }); } });
     shiftOffer(linked(state, id), delta, true);
   } else {
     const nid = uid();
     withUndo(`Moved this one only. The rest of “${a.title}” stays put.`, s => splitOff(s, id, occ, nid, set));
+    shiftOffer(linked(state, nid), delta, true);
   }
 }
 function splitOff(s, id, occ, nid, set) {
   // One date of a repeating appointment becomes its own one-time appointment.
   const a = findAppt(s, id); if (!a) return;
-  const one = { ...clone(a), id: nid, date: occ, recur: { freq: 'none' }, exceptions: [] };
+  const one = { ...clone(a), id: nid, date: occ, recur: { freq: 'none' }, exceptions: [], plan: [], skips: [] };
   set(one);
   a.exceptions = [...(a.exceptions || []), occ];
   s.appointments.push(one);
-  s.tasks.forEach(t => { if (t.apptId === id && t.occDate === occ) { t.apptId = nid; t.occDate = one.date; } });
+  s.tasks.forEach(t => { if (t.apptId === id && t.occDate === occ) { t.apptId = nid; t.occDate = one.date; delete t.planId; delete t.own; if (one.date !== occ) L.loosen(t); } });
 }
 
 /* Safari's engine shows a made-up time in empty date and time boxes, so mark the empty ones and hide it. */
@@ -151,7 +165,7 @@ const fixRow = i => `<div class="fix"><span class="muted">Was due ${md(i.due)}. 
   <button type="button" class="btn small" data-act="redate" data-id="${i.id}" data-d="${today()}">Today</button>
   <button type="button" class="btn small" data-act="redate" data-id="${i.id}" data-d="${L.add(today(), 1)}">Tomorrow</button>
   <button type="button" class="btn small" data-act="redate" data-id="${i.id}" data-d="${L.add(today(), 7)}">In a week</button>
-  <input type="date" id="fix-${i.id}" min="${today()}" aria-label="New due date for ${esc(i.title)}"><button type="button" class="btn small" data-act="redatePick" data-id="${i.id}">Move</button></div>`;
+  <input type="date" id="fix-${i.id}" min="${today()}" aria-label="New due date for ${esc(i.title)}"><button type="button" class="btn small" data-act="redatePick" data-id="${i.id}">Move</button>${findTask(state, i.taskId).planId ? `<button type="button" class="btn small" data-act="skip" data-id="${i.id}" title="Take it off the list for this date only">Skip this one</button>` : ''}</div>`;
 
 /* ---------- drawing ---------- */
 const ICON = {
@@ -160,14 +174,17 @@ const ICON = {
   types: '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><path d="M17 14v6M14 17h6"/>',
   bell: '<path d="M6 16V10.500a6 6 0 0112 0V16l1.500 2h-15zM10 21h4"/>', settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
+const GEAR = 'M20.28 10.58L22.94 10.83L22.94 13.17L20.28 13.42L19.53 15.72L21.54 17.48L20.16 19.38L17.86 18.01L15.91 19.44L16.50 22.04L14.26 22.76L13.21 20.31L10.79 20.31L9.74 22.76L7.50 22.04L8.09 19.44L6.14 18.01L3.84 19.38L2.46 17.48L4.47 15.72L3.72 13.42L1.06 13.17L1.06 10.83L3.72 10.58L4.47 8.28L2.46 6.52L3.84 4.62L6.14 5.99L8.09 4.56L7.50 1.96L9.74 1.24L10.79 3.69L13.21 3.69L14.26 1.24L16.50 1.96L15.91 4.56L17.86 5.99L20.16 4.62L21.54 6.52L19.53 8.28ZM12 7.6a4.4 4.4 0 100 8.8 4.4 4.4 0 000-8.8z';
+let turns = 0; // the brass gear moves on a notch or more with everything you finish
 const VIEWS = { calendar: 'Calendar', timeline: 'Task timeline', week: 'Weekly list', tasks: 'Tasks', types: 'Task types' };
 const icon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 
 function render() {
   if (!state) return;
   keepUi();
+  if (grow()) return;
   const now = today(), late = L.items(state).filter(i => L.late(i, now)).length, rem = L.reminders(state, now);
-  $('#rail').innerHTML = `<div class="brand">Ataraxia</div>${Object.entries(VIEWS).map(([k, l]) => `${k === 'tasks' ? '<div class="rule"></div>' : ''}<button type="button" data-act="view" data-v="${k}" title="${l}" ${ui.view === k ? 'aria-current="page"' : ''}>${icon(k)}<span class="lbl">${l}</span>${k === 'week' && late ? `<span class="count" title="${late} overdue">${late}</span>` : ''}</button>`).join('')}
+  $('#rail').innerHTML = `<div class="brand" style="--turn:${turns * 72}deg"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="${GEAR}"/></svg><span class="lbl">Ataraxia</span></div>${Object.entries(VIEWS).map(([k, l]) => `${k === 'tasks' ? '<div class="rule"></div>' : ''}<button type="button" data-act="view" data-v="${k}" title="${l}" ${ui.view === k ? 'aria-current="page"' : ''}>${icon(k)}<span class="lbl">${l}</span>${k === 'week' && late ? `<span class="count" title="${late} overdue">${late}</span>` : ''}</button>`).join('')}
     <div class="grow"></div><button type="button" popovertarget="bell" title="Reminders">${icon('bell')}<span class="lbl">Reminders</span>${rem.length ? `<span class="count plain">${rem.length}</span>` : ''}</button>
     <button type="button" data-act="settings" title="Settings">${icon('settings')}<span class="lbl">Settings</span></button>`;
   $('#bell').innerHTML = `<h2>Reminders</h2>${rem.map(i => `<div class="item">${check(i)}<div class="grow"><button type="button" class="name" data-act="edit" data-id="${i.taskId}">${esc(i.title)}</button><small>Due ${near(i.due).replace(/^T/, 't')}${i.sub ? ` · Part of ${esc(i.parent)}` : ''}</small></div><button type="button" class="link" data-act="dismiss" data-k="${esc(`${i.id}|${i.due}|${i.remindDays}`)}">Dismiss</button></div>`).join('') || '<p class="muted" style="padding-top:6px">No reminders right now. They show up here, and as a Mac notification at 8 am, the number of days ahead you set on each task.</p>'}`;
@@ -290,14 +307,15 @@ function taskList() {
   const all = L.items(state), q = ui.tq.trim();
   const list = state.tasks.filter(t => (ui.filter === 'all' || !!t.done === (ui.filter === 'done') || (ui.filter === 'done' && t.subtasks.some(s => s.done))) && (!q || L.match(t.title, q) || t.subtasks.some(s => L.match(s.title, q))))
     .sort((a, b) => a.due.localeCompare(b.due) || a.priority - b.priority);
+  const more = {}, now = today(), shown = list.filter(t => !t.planId || t.done || t.due < now || ui.filter === 'done' || !(more[t.planId] = (more[t.planId] ?? -1) + 1));
   if (!list.length) return `<p class="empty">${q ? 'No tasks with that name.' : ui.filter === 'done' ? 'Nothing finished yet.' : 'No open tasks. Add one above.'}</p>`;
-  return list.map(t => { const l = all.filter(i => i.taskId === t.id); return `<div class="rows" style="margin-top:12px">${row(l[0])}${l.slice(1).sort((a, b) => a.due.localeCompare(b.due)).map(i => row(i, { child: true, noParent: true })).join('')}</div>`; }).join('');
+  return shown.map(t => { const l = all.filter(i => i.taskId === t.id); return `<div class="rows" style="margin-top:20px">${row(l[0])}${l.slice(1).sort((a, b) => a.due.localeCompare(b.due)).map(i => row(i, { child: true, noParent: true })).join('')}${more[t.planId] && !t.done && t.due >= now ? `<div class="item child muted">Also on ${plural(more[t.planId], 'later date')}</div>` : ''}</div>`; }).join('');
 }
 
 /* types */
 const missing = ty => state.tasks.filter(t => t.typeId === ty.id && !t.done && ty.subtasks.some(s => !t.subtasks.some(k => k.title === s.title)));
 const remindText = n => n == null ? 'no reminder' : n === 0 ? 'remind on the day' : `remind ${plural(n, 'day')} before`;
-const typesView = () => `<div class="bar"><h1>Task types</h1><span class="grow"></span><button type="button" class="btn main" data-act="newType">New type</button></div><div class="scroll"><p class="muted" style="margin-bottom:14px;max-width:65ch">Pick a type when you add a task and its standard sub-tasks and reminders are filled in for you. You can change or remove any of them before saving.</p>${state.types.length ? `<div class="types">${state.types.map(t => { const m = missing(t).length; return `<section class="type"><div class="line">${badge(t.priority)}<h2>${esc(t.name)}</h2></div><p class="muted">${remindText(t.remindDays).replace(/^./, c => c.toUpperCase())}. Used by ${plural(state.tasks.filter(k => k.typeId === t.id).length, 'task')}.</p><ul>${t.subtasks.map(s => `<li>${badge(s.priority || t.priority)}<span>${esc(s.title)}</span><span>${s.daysBefore ? `${plural(s.daysBefore, 'day')} before` : 'same day'}</span></li>`).join('')}</ul><footer><button type="button" class="btn small" data-act="editType" data-id="${t.id}">Edit</button>${m ? `<button type="button" class="btn small" data-act="fillType" data-id="${t.id}">Add missing sub-tasks to ${plural(m, 'open task')}</button>` : ''}</footer></section>`; }).join('')}</div>` : '<p class="empty">No types yet.</p>'}</div>`;
+const typesView = () => `<div class="bar"><h1>Task types</h1><span class="grow"></span><button type="button" class="btn main" data-act="newType">New type</button></div><div class="scroll"><p class="muted" style="margin-bottom:14px;max-width:65ch">Pick a type when you add a task or an appointment and its standard sub-tasks and reminders are filled in for you. You can change or remove any of them before saving.</p>${state.types.length ? `<div class="types">${state.types.map(t => { const m = missing(t).length; return `<section class="type"><div class="line">${badge(t.priority)}<h2>${esc(t.name)}</h2></div><p class="muted">${remindText(t.remindDays).replace(/^./, c => c.toUpperCase())}. Used by ${plural(state.tasks.filter(k => k.typeId === t.id).length, 'task')} and ${plural(state.appointments.filter(k => k.typeId === t.id).length, 'appointment')}.</p><ul>${t.subtasks.map(s => `<li>${badge(s.priority || t.priority)}<span>${esc(s.title)}</span><span>${s.daysBefore ? `${plural(s.daysBefore, 'day')} ${s.phase || 'before'}` : 'same day'}</span></li>`).join('')}</ul><footer><button type="button" class="btn small" data-act="editType" data-id="${t.id}">Edit</button>${m ? `<button type="button" class="btn small" data-act="fillType" data-id="${t.id}">Add missing sub-tasks to ${plural(m, 'open task')}</button>` : ''}</footer></section>`; }).join('')}</div>` : '<p class="empty">No types yet.</p>'}</div>`;
 
 const DRAW = {
   calendar: () => `<div class="bar"><h1 style="min-width:190px">${calTitle()}</h1><button type="button" class="icon" data-act="calMove" data-v="-1" aria-label="Previous">‹</button><button type="button" class="btn" data-act="calToday">Today</button><button type="button" class="icon" data-act="calMove" data-v="1" aria-label="Next">›</button>${seg('cal', [['month', 'Month'], ['week', 'Week'], ['day', 'Day']], ui.cal)}<span class="grow"></span>
@@ -316,14 +334,14 @@ async function tryClose() { if (dirty() && !(await ask('Discard your changes?', 
 const newTaskDraft = o => ({ id: uid(), title: '', notes: '', priority: 2, due: today(), time: '', remindDays: state.settings.defaultRemind ?? 1, typeId: '', apptId: null, occDate: null, phase: null, done: false, doneAt: '', subtasks: [], ...o });
 const newSub = due => ({ id: uid(), title: '', priority: null, due, time: '', remindDays: state.settings.defaultRemind ?? 1, done: false, doneAt: '' });
 function newItem(kind, o = {}) {
-  if (kind === 'task') return openEditor({ kind, isNew: true, swap: o.swap !== false, back: o.back, d: newTaskDraft({ due: o.date || today(), time: o.time || '', ...o.task }) });
+  if (kind === 'task') return openEditor({ kind, isNew: true, swap: o.swap !== false, back: o.back, carry: o.carry, d: newTaskDraft({ due: o.date || today(), time: o.time || '', ...o.task }) });
   const start = o.time || '09:00';
-  openEditor({ kind: 'appt', isNew: true, swap: true, scope: 'series', d: { id: uid(), title: '', date: o.date || today(), start, end: L.clock(Math.min(1439, L.mins(start) + 60)), location: '', notes: '', recur: { freq: 'none', interval: 1, days: [], until: '' }, exceptions: [] } });
+  openEditor({ kind: 'appt', isNew: true, swap: true, scope: 'series', d: { id: uid(), title: '', date: o.date || today(), start, end: L.clock(Math.min(1439, L.mins(start) + 60)), location: '', notes: '', typeId: '', drafts: [], recur: { freq: 'none', interval: 1, days: [], until: '' }, exceptions: [] } });
 }
 function editTask(id, back) { const t = findTask(state, id); if (t) openEditor({ kind: 'task', isNew: false, back, d: clone(t) }); }
 function editAppt(id, occ) {
   const a = findAppt(state, id); if (!a) return;
-  const rep = L.repeats(a), d = clone(a); d.recur = { interval: 1, days: [], until: '', ...d.recur };
+  const rep = L.repeats(a), d = clone(a); d.recur = { interval: 1, days: [], until: '', ...d.recur }; d.typeId ||= ''; d.drafts = [];
   if (rep) d.date = occ;
   openEditor({ kind: 'appt', isNew: false, occ: rep ? occ : a.date, rep, seriesDate: a.date, scope: rep ? 'one' : 'series', d });
 }
@@ -335,6 +353,11 @@ function applyType(keepDates) {
   if (ed.isNew) d.priority = ty.priority;
   d.remindDays = ty.remindDays;
   ed.applied = { n: add.length, name: ty.name, ids: add.map(s => s.id) };
+}
+function tagAppt() {
+  const d = ed.d, ty = state.types.find(t => t.id === d.typeId), old = findAppt(state, d.id);
+  d.drafts = d.drafts.filter(x => !x.auto);
+  if (ty && !(old && old.typeId === ty.id)) d.drafts.push(...L.apptDrafts(ty, uid));
 }
 const swapBar = () => ed.isNew && ed.swap ? seg('swap', [['appt', 'Appointment'], ['task', 'Task']], ed.kind) : '';
 const remindField = (d, p) => `<label class="line"><input type="checkbox" data-act="remindOn" ${d.remindDays != null ? 'checked' : ''}>Remind me</label>${d.remindDays != null ? `<input type="number" min="0" max="365" data-p="${p}remindDays" data-k="num" value="${d.remindDays}" aria-label="Days before"> <span>days before it’s due, at 8 am</span>` : ''}`;
@@ -351,7 +374,7 @@ function taskForm(d) {
   const a = d.apptId && findAppt(state, d.apptId), ty = state.types.find(t => t.id === d.typeId);
   const lateNow = !ed.isNew && L.late(d, today());
   return `${swapBar()}<div class="line" style="flex-wrap:nowrap">${ed.isNew ? '' : `<button type="button" class="check pr${d.priority}" role="checkbox" aria-checked="${!!d.done}" aria-label="Done" data-act="draftDone"></button>`}<input class="title" data-p="title" value="${esc(d.title)}" placeholder="Task name" aria-label="Task name" autofocus autocomplete="off"></div>
-    ${a ? `<div class="note"><span class="grow">For ${esc(a.title)}, ${short(d.occDate || a.date)}</span>${seg('phase', [['before', 'Prepare before'], ['after', 'Follow up after']], d.phase || 'before')}<button type="button" class="link" data-act="unlink">Unlink</button></div>` : ''}
+    ${a ? `<div class="note"><span class="grow">For ${esc(a.title)}, ${short(d.occDate || a.date)}</span>${seg('phase', [['before', 'Prepare before'], ['after', 'Follow up after']], d.phase || 'before')}<button type="button" class="link" data-act="unlink">Unlink</button>${L.repeats(a) && ed.isNew ? `<span class="line" style="flex-basis:100%">Add to ${seg('carry', [[1, 'This and later dates'], [0, 'Only this date']], ed.carry ? 1 : 0)}</span>` : ''}</div>` : ''}
     ${lateNow ? '<div class="note"><span>This is overdue. Change the due date below, or leave it and it stays at the top of your list.</span></div>' : ''}
     <div class="fields"><label class="f"><span>Due</span><input type="date" data-p="due" value="${d.due}"></label><label class="f"><span>Time (optional)</span><input type="time" data-p="time" value="${d.time || ''}"></label><div class="f"><span>Priority</span>${seg('draftPrio', [1, 2, 3].map(p => [p, p, 'pr' + p]), d.priority, 'prio')}</div><label class="f"><span>Type</span><select data-p="typeId" data-k="type">${typeOptions(d.typeId)}</select></label></div>
     ${ed.applied ? `<div class="note"><span class="grow">Added ${plural(ed.applied.n, 'sub-task')} and the reminder from ${esc(ed.applied.name)}.</span>${ed.applied.n ? '<button type="button" class="link" data-act="unapply">Remove those sub-tasks</button>' : ''}</div>` : ty && ty.subtasks.some(k => !d.subtasks.some(s => s.title === k.title)) ? `<div class="note"><span class="grow">${esc(ty.name)} has ${plural(ty.subtasks.length, 'standard sub-task')}.</span><button type="button" class="link" data-act="apply">Add sub-tasks and reminder</button></div>` : ''}
@@ -367,29 +390,50 @@ function recurForm(d) {
     ${r.freq === 'weekly' ? `<div class="line" style="margin-top:8px">${DAYS.map(([v, l]) => `<button type="button" class="btn small ${r.days.includes(v) ? 'main' : ''}" data-act="day" data-v="${v}" aria-pressed="${r.days.includes(v)}">${l}</button>`).join('')}</div>` : ''}`;
 }
 function apptForm(d) {
-  const all = !d.start, tasks = ed.isNew ? [] : linked(state, d.id, ed.scope === 'one' ? ed.occ : null);
-  const list = (ph, label, btn) => { const l = tasks.filter(t => (t.phase || 'before') === ph); return `<div class="subs"><h2>${label}</h2>${l.length ? `<div class="rows">${l.map(t => { const is = L.items({ tasks: [t] }); return is.map((i, k) => `<div class="item ${k ? 'child' : ''} ${i.done ? 'done' : ''}">${check(i)}${badge(i.priority)}<div class="grow"><button type="button" class="name" data-act="apptTask" data-id="${t.id}">${esc(i.title)}</button></div><span class="due ${L.late(i, today()) ? 'bad' : ''}">${dueText(i)}</span></div>`).join(''); }).join('')}</div>` : ''}<div><button type="button" class="btn small" data-act="addPrep" data-v="${ph}">${btn}</button></div></div>`; };
+  const all = !d.start, tasks = ed.isNew ? [] : linked(state, d.id, ed.occ), every = ed.scope === 'series' && L.repeats(d);
+  const list = (ph, label, btn) => { const l = tasks.filter(t => (t.phase || 'before') === ph); return `<div class="subs"><h2>${label}${ed.rep && l.length ? ` <span class="muted">${short(ed.occ)}</span>` : ''}</h2>${l.length ? `<div class="rows">${l.map(t => { const is = L.items({ tasks: [t] }); return is.map((i, k) => `<div class="item ${k ? 'child' : ''} ${i.done ? 'done' : ''}">${check(i)}${badge(i.priority)}<div class="grow"><button type="button" class="name" data-act="apptTask" data-id="${t.id}">${esc(i.title)}</button></div><span class="due ${L.late(i, today()) ? 'bad' : ''}">${dueText(i)}</span></div>`).join(''); }).join('')}</div>` : ''}${d.drafts.map((x, i) => x.phase === ph ? draftForm(x, i, d.title, every) : '').join('')}<div><button type="button" class="btn small" data-act="addPrep" data-v="${ph}">${btn}</button></div></div>`; };
   return `${swapBar()}${ed.rep ? `<div class="line">${seg('scope', [['one', `Only ${short(ed.occ)}`], ['series', 'Every time']], ed.scope)}</div>` : ''}<input class="title" data-p="title" value="${esc(d.title)}" placeholder="Appointment name" aria-label="Appointment name" autofocus autocomplete="off">
-    <div class="fields" style="align-items:flex-end"><label class="f"><span>${ed.rep && ed.scope === 'series' ? 'First date' : 'Date'}</span><input type="date" data-p="date" value="${d.date}"></label>${all ? '' : `<label class="f"><span>Starts</span><input type="time" data-p="start" value="${d.start}"></label><label class="f"><span>Ends</span><input type="time" data-p="end" value="${d.end || ''}"></label>`}<label class="toggle" style="padding:8px 0"><input type="checkbox" data-act="allDay" ${all ? 'checked' : ''}>All day</label></div>
+    <div class="fields" style="align-items:flex-end"><label class="f"><span>${ed.rep && ed.scope === 'series' ? 'First date' : 'Date'}</span><input type="date" data-p="date" value="${d.date}"></label>${all ? '' : `<label class="f"><span>Starts</span><input type="time" data-p="start" value="${d.start}"></label><label class="f"><span>Ends</span><input type="time" data-p="end" value="${d.end || ''}"></label>`}<label class="toggle" style="padding:8px 0"><input type="checkbox" data-act="allDay" ${all ? 'checked' : ''}>All day</label><label class="f"><span>Type</span><select data-p="typeId" data-k="apptType">${typeOptions(d.typeId)}</select></label></div>
     ${ed.scope === 'series' ? `<div id="recur">${recurForm(d)}</div>` : ''}
     <label class="f"><span>Place or link</span><input data-p="location" value="${esc(d.location)}" autocomplete="off"></label>
     ${list('before', 'Prepare before', 'Add prep task')}${list('after', 'Follow up after', 'Add follow-up task')}
     <label class="f"><span>Notes</span><textarea data-p="notes">${esc(d.notes)}</textarea></label>`;
 }
+const dayCell = (p, v, ph) => `<input type="number" min="0" max="365" data-p="${p}" data-k="num" value="${v ?? 0}" aria-label="Days ${ph}">`;
+const subHead = (first, ph) => `<div class="subrow ty h"><span>${first}</span><span>Days ${ph}</span><span>Priority</span><span>Remind (days)</span><span></span></div>`;
+const remindCell = (p, v) => `<input type="number" min="0" max="365" data-p="${p}remindDays" data-k="num" value="${v ?? ''}" placeholder="None" aria-label="Remind, days before it’s due">`;
+// A pre or post task that is saved together with its appointment.
+const draftForm = (x, i, title, every) => `<div class="draft">${subHead('Task and its sub-tasks', x.phase)}<div class="subrow ty"><input id="draft-${i}" data-p="drafts.${i}.title" value="${esc(x.title)}" placeholder="${esc(L.prepTitle(x.phase, title.trim() || 'this appointment'))}" aria-label="Task name" autocomplete="off">${dayCell(`drafts.${i}.n`, x.n, x.phase)}<select class="pr${x.priority}" data-p="drafts.${i}.priority" data-k="prio" aria-label="Priority">${[1, 2, 3].map(n => `<option ${x.priority === n ? 'selected' : ''}>${n}</option>`).join('')}</select>${remindCell(`drafts.${i}.`, x.remindDays)}<button type="button" class="icon" data-act="delDraft" data-i="${i}" aria-label="Remove task">×</button></div>
+  ${x.subtasks.map((s, k) => `<div class="subrow ty kid"><input id="draft-${i}-${k}" data-p="drafts.${i}.subtasks.${k}.title" value="${esc(s.title)}" placeholder="Sub-task" aria-label="Sub-task name" autocomplete="off">${dayCell(`drafts.${i}.subtasks.${k}.n`, s.n, x.phase)}${prioSelect(`drafts.${i}.subtasks.${k}.priority`, s.priority, x.priority)}${remindCell(`drafts.${i}.subtasks.${k}.`, s.remindDays)}<button type="button" class="icon" data-act="delDraft" data-i="${i}" data-k="${k}" aria-label="Remove sub-task">×</button></div>`).join('')}
+  <div class="line"><button type="button" class="btn small" data-act="addDraftSub" data-i="${i}">Add sub-task</button>${every ? '<span class="muted">Added to every date in the series.</span>' : ''}</div></div>`;
 const typeForm = d => `<input class="title" data-p="name" value="${esc(d.name)}" placeholder="Type name, such as Report" aria-label="Type name" autofocus autocomplete="off"><div class="fields"><div class="f"><span>Usual priority</span>${seg('draftPrio', [1, 2, 3].map(p => [p, p, 'pr' + p]), d.priority, 'prio')}</div></div><div class="line">${remindField(d, '')}</div>
-  <div class="subs"><h2>Standard sub-tasks</h2>${d.subtasks.length ? '<div class="subrow ty h"><span>Name</span><span>Days before</span><span>Priority</span><span>Remind (days)</span><span></span></div>' : ''}${d.subtasks.map((s, k) => `<div class="subrow ty"><input id="sub-${k}" data-p="subtasks.${k}.title" value="${esc(s.title)}" placeholder="Sub-task" aria-label="Sub-task name" autocomplete="off"><input type="number" min="0" max="365" data-p="subtasks.${k}.daysBefore" data-k="num" value="${s.daysBefore ?? 0}" aria-label="Due this many days before the main task">${prioSelect(`subtasks.${k}.priority`, s.priority, d.priority)}<input type="number" min="0" max="365" data-p="subtasks.${k}.remindDays" data-k="num" value="${s.remindDays ?? ''}" placeholder="None" aria-label="Remind, days before"><button type="button" class="icon" data-act="delSub" data-k="${k}" aria-label="Remove">×</button></div>`).join('')}<div><button type="button" class="btn small" data-act="addSub">Add sub-task</button></div></div>`;
+  ${['before', 'after'].map(ph => `<div class="subs"><h2>${ph === 'before' ? 'Steps before' : 'Steps after'}</h2><p class="muted">${ph === 'before' ? 'Counted back from the task’s due date or the appointment.' : 'Follow-up steps, counted from the task’s due date or the appointment.'}</p>${d.subtasks.some(s => (s.phase || 'before') === ph) ? subHead('Name', ph) : ''}${d.subtasks.map((s, k) => (s.phase || 'before') !== ph ? '' : `<div class="subrow ty"><input id="sub-${k}" data-p="subtasks.${k}.title" value="${esc(s.title)}" placeholder="Sub-task" aria-label="Sub-task name" autocomplete="off"><input type="number" min="0" max="365" data-p="subtasks.${k}.daysBefore" data-k="num" value="${s.daysBefore ?? 0}" aria-label="Days ${ph}">${prioSelect(`subtasks.${k}.priority`, s.priority, d.priority)}<input type="number" min="0" max="365" data-p="subtasks.${k}.remindDays" data-k="num" value="${s.remindDays ?? ''}" placeholder="None" aria-label="Remind, days before"><button type="button" class="icon" data-act="delSub" data-k="${k}" aria-label="Remove">×</button></div>`).join('')}<div><button type="button" class="btn small" data-act="addSub" data-v="${ph}">Add step ${ph}</button></div></div>`).join('')}`;
 const settingsForm = d => `<h1>Settings</h1><label class="line">Remind me <input type="number" min="0" max="365" data-p="defaultRemind" data-k="num" value="${d.defaultRemind ?? ''}" placeholder="None"> days before, on new tasks</label><label class="line"><input type="checkbox" data-p="openMonday" data-k="bool" ${d.openMonday !== false ? 'checked' : ''}>Open the weekly list on Mondays at 8 am</label><div class="line"><button type="button" class="btn" data-act="testNote">Send a test notification</button><button type="button" class="btn" data-act="backup">Download a copy of my data</button></div>`;
 
 function fail(msg) { const e = $('#err'); e.textContent = msg; e.hidden = false; e.scrollIntoView({ block: 'nearest' }); return null; }
 const wholeDays = n => n == null || (Number.isInteger(n) && n >= 0 && n <= 365);
-function saveTask() {
+const essence = t => JSON.stringify([t, ...t.subtasks].map(x => [x.title, x.notes || '', x.priority, x.due, x.time || '', x.remindDays, x.typeId || '', x.phase || '']));
+async function saveTask() {
   const d = clone(ed.d), isNew = ed.isNew; d.title = d.title.trim(); d.subtasks = d.subtasks.filter(s => s.title.trim());
   if (!d.title) return fail('Give the task a name.');
   if (!okDay(d.due)) return fail('Pick a due date.');
   if (!wholeDays(d.remindDays)) return fail('Reminder days need to be a whole number from 0 to 365.');
-  for (const s of d.subtasks) { s.title = s.title.trim(); if (!okDay(s.due)) return fail(`Pick a due date for “${s.title}”.`); if (!wholeDays(s.remindDays)) return fail(`Reminder days for “${s.title}” need to be a whole number from 0 to 365.`); delete s.auto; delete s.daysBefore; }
+  for (const s of d.subtasks) { s.title = s.title.trim(); if (!okDay(s.due)) return fail(`Pick a due date for “${s.title}”.`); if (!wholeDays(s.remindDays)) return fail(`Reminder days for “${s.title}” need to be a whole number from 0 to 365.`); if (s.auto && d.occDate) s.off = (d.off ?? L.diff(d.due, d.occDate)) - s.daysBefore; delete s.auto; delete s.daysBefore; }
   const old = findTask(state, d.id), was = new Map((old ? [old, ...old.subtasks] : []).map(x => [x.id, x]));
-  mutate(s => { const k = s.tasks.findIndex(t => t.id === d.id); if (k < 0) s.tasks.push(clone(d)); else s.tasks[k] = clone(d); });
+  const a = d.apptId && findAppt(state, d.apptId), day = today();
+  let carry = isNew && ed.carry && a && L.repeats(a);
+  if (!isNew && old && a && L.repeats(a) && d.occDate && essence(old) !== essence(d)) {
+    const pick = await ask('Change later dates too?', `“${a.title}” repeats. Dates you’ve already checked off or changed separately stay as they are.`, [['Cancel', null], [`Only ${short(d.occDate)}`, 'one'], ['This and later dates', 'all', 'main']]);
+    if (!pick) return;
+    carry = pick === 'all'; if (!carry) d.own = true;
+  }
+  const cut = old && old.planId && !d.apptId; if (cut) { delete d.planId; delete d.own; }
+  mutate(s => {
+    const was = findTask(s, d.id), t = clone(d);
+    if (cut && was) L.skip(s, was);
+    const k = s.tasks.findIndex(t => t.id === d.id); if (k < 0) s.tasks.push(t); else s.tasks[k] = t;
+    if (carry) L.carry(s, t, day);
+  });
   const wonMain = d.done && !(was.get(d.id) || {}).done, wonSub = d.subtasks.find(s => s.done && !(was.get(s.id) || {}).done);
   const subsMoved = d.subtasks.some(s => was.has(s.id) && was.get(s.id).due !== s.due);
   closeEditor();
@@ -405,9 +449,13 @@ function storeAppt() {
   if (d.start && !d.end) d.end = L.clock(Math.min(1439, L.mins(d.start) + 60));
   if (d.start && d.end <= d.start) return fail('The end time needs to be after the start time.');
   if (!d.start) d.end = '';
+  if (!d.drafts.every(x => [x, ...x.subtasks].every(k => k.n != null && wholeDays(k.n) && wholeDays(k.remindDays)))) return fail('Days need to be whole numbers from 0 to 365.');
+  const day = today(), drafts = d.drafts; delete d.drafts;
+  const addOnce = (s, a, occ) => drafts.forEach(x => { const t = L.planTask(a, L.draftPlan(x, d.title, occ), occ, day); delete t.planId; s.tasks.push(t); });
   if (ed.scope === 'one') {
-    const nid = uid(), { id, occ } = { id: d.id, occ: ed.occ };
-    mutate(s => splitOff(s, id, occ, nid, o => Object.assign(o, { title: d.title, date: d.date, start: d.start, end: d.end, location: d.location, notes: d.notes })));
+    const nid = uid(), { id, occ } = { id: d.id, occ: ed.occ }, was = findAppt(state, id), same = d.date === occ && ['title', 'start', 'end', 'location', 'notes'].every(k => (d[k] || '') === (was[k] || ''));
+    if (same) { mutate(s => { const a = findAppt(s, id); if (a) addOnce(s, a, occ); }); return { id, occ, delta: 0 }; }
+    mutate(s => { splitOff(s, id, occ, nid, o => Object.assign(o, { title: d.title, date: d.date, start: d.start, end: d.end, location: d.location, notes: d.notes, typeId: d.typeId })); const a = findAppt(s, nid); if (a) addOnce(s, a, d.date); });
     return { id: nid, occ: d.date, delta: L.diff(d.date, occ) };
   }
   if (L.repeats(d)) {
@@ -416,8 +464,14 @@ function storeAppt() {
     if (d.recur.freq === 'weekly' && !d.recur.days.length) return fail('Pick at least one day of the week.');
   }
   const old = findAppt(state, d.id), single = !L.repeats(d);
-  mutate(s => { const k = s.appointments.findIndex(a => a.id === d.id); if (k < 0) s.appointments.push(clone(d)); else s.appointments[k] = clone(d); if (single) linked(s, d.id).forEach(t => t.occDate = d.date); });
-  return { id: d.id, occ: single ? d.date : L.occurrences(d, ed.occ || d.date, L.add(ed.occ || d.date, 800))[0] || d.date, delta: old && single && !L.repeats(old) ? L.diff(d.date, old.date) : 0 };
+  mutate(s => {
+    const k = s.appointments.findIndex(a => a.id === d.id), was = s.appointments[k], a = { ...clone(d), plan: was?.plan || [], skips: was?.skips || [], exceptions: was?.exceptions || [] };
+    if (k < 0) s.appointments.push(a); else s.appointments[k] = a;
+    L.resettle(s, a, was, day);
+    if (single) addOnce(s, a, a.date); else a.plan.push(...drafts.map(x => L.draftPlan(x, d.title, d.date)));
+  });
+  const near = ed.occ || (d.date > day ? d.date : day);
+  return { id: d.id, occ: single ? d.date : L.occurrences(d, near, L.add(near, 800))[0] || d.date, delta: old && single && !L.repeats(old) ? L.diff(d.date, old.date) : 0 };
 }
 function saveAppt() {
   if (!ed.isNew && !dirty()) return closeEditor();
@@ -436,15 +490,21 @@ function saveSettings() { const d = clone(ed.d); if (!wholeDays(d.defaultRemind)
 
 async function removeCurrent() {
   const { kind, d, scope, occ, rep } = ed;
+  if (kind === 'task' && d.planId) {
+    const pick = await ask('Delete it from later dates too?', 'This task comes with a repeating appointment. Dates you’ve already checked off or changed separately stay.', [['Cancel', null], [`Only ${short(d.occDate)}`, 'one'], ['This and later dates', 'all', 'main']]);
+    if (!pick) return;
+    closeEditor();
+    return withUndo(`Deleted “${d.title}”${pick === 'all' ? ' from this and later dates' : ''}.`, s => { const t = findTask(s, d.id); if (t) (pick === 'all' ? L.dropPlan : L.skip)(s, t); });
+  }
   if (kind === 'task') { closeEditor(); return withUndo(`Deleted “${d.title}”.`, s => { s.tasks = s.tasks.filter(t => t.id !== d.id); }); }
-  if (kind === 'type') { closeEditor(); return withUndo(`Deleted the type “${d.name}”. Tasks keep their sub-tasks.`, s => { s.types = s.types.filter(t => t.id !== d.id); s.tasks.forEach(t => { if (t.typeId === d.id) t.typeId = ''; }); }); }
+  if (kind === 'type') { closeEditor(); return withUndo(`Deleted the type “${d.name}”. Tasks keep their sub-tasks.`, s => { s.types = s.types.filter(t => t.id !== d.id); s.tasks.forEach(t => { if (t.typeId === d.id) t.typeId = ''; }); s.appointments.forEach(a => { if (a.typeId === d.id) a.typeId = ''; }); }); }
   const one = rep && scope === 'one', n = linked(state, d.id, one ? occ : null).length;
   let tasks = 'drop';
   if (n) { tasks = await ask(`Delete its ${plural(n, 'task')} too?`, `“${d.title}” has work attached to it.`, [['Cancel', null], ['Keep the tasks', 'keep'], ['Delete both', 'drop', 'main']]); if (!tasks) return; }
   closeEditor();
   withUndo(one ? `Deleted “${d.title}” on ${short(occ)}. The rest stay.` : `Deleted “${d.title}”.`, s => {
     const hit = new Set(linked(s, d.id, one ? occ : null).map(t => t.id));
-    s.tasks = tasks === 'drop' ? s.tasks.filter(t => !hit.has(t.id)) : s.tasks.map(t => hit.has(t.id) ? { ...t, apptId: null, occDate: null, phase: null } : t);
+    s.tasks = tasks === 'drop' ? s.tasks.filter(t => !hit.has(t.id)) : s.tasks.map(t => hit.has(t.id) ? { ...t, apptId: null, occDate: null, phase: null, planId: undefined, own: undefined } : t);
     if (one) { const a = findAppt(s, d.id); if (a) a.exceptions = [...(a.exceptions || []), occ]; } else s.appointments = s.appointments.filter(a => a.id !== d.id);
   });
 }
@@ -462,6 +522,10 @@ const ACT = {
   tlDays: e => { ui.tlDays = +e.dataset.v; render(); }, tlMove: e => { ui.tlFrom = L.add(ui.tlFrom, e.dataset.v * (ui.tlDays / 2)); render(); }, tlToday: () => { ui.tlFrom = L.monday(today()); render(); },
   range: e => { const v = e.dataset.v; ui.range = v === 'd' ? { mode: 'days', n: ui.days } : { mode: 'weeks', n: +v[1] }; render(); }, briefOk: () => { ui.brief = false; render(); },
   redate: e => setDue(e.dataset.id, e.dataset.d), redatePick: e => { const v = document.getElementById('fix-' + e.dataset.id).value; if (okDay(v)) setDue(e.dataset.id, v); else toast('Pick a date first.'); },
+  skip: e => { const { x } = findAny(state, e.dataset.id); if (x) withUndo(`Skipped “${x.title}”.`, s => { const { t, x } = findAny(s, e.dataset.id); if (!x) return; if (t === x) L.skip(s, t); else { t.subtasks = t.subtasks.filter(k => k !== x); t.own = true; } }); },
+  carry: e => { ed.carry = e.dataset.v === '1'; drawEditor(); },
+  delDraft: e => { const { i, k } = e.dataset; if (k === undefined) ed.d.drafts.splice(+i, 1); else ed.d.drafts[i].subtasks.splice(+k, 1); drawEditor(); },
+  addDraftSub: e => { const x = ed.d.drafts[e.dataset.i]; x.subtasks.push({ id: uid(), title: '', n: x.n, priority: null, remindDays: state.settings.defaultRemind ?? 1 }); drawEditor(`#draft-${e.dataset.i}-${x.subtasks.length - 1}`); },
   filter: e => { ui.filter = e.dataset.v; render(); }, qaPrio: e => { ui.qa.priority = +e.dataset.v; render(); },
   quickMore: () => { const q = ui.qa; ui.qa = null; newItem('task', { swap: false, task: { title: q.title, due: okDay(q.due) ? q.due : today(), typeId: q.typeId } }); if (q.typeId) applyType(); ed.d.priority = q.priority; if (!ed.d.subtasks.length) ed.d.subtasks.push(newSub(ed.d.due)); drawEditor(q.title ? '#sub-0' : '.title'); },
   newType: () => openEditor({ kind: 'type', isNew: true, d: { id: uid(), name: '', priority: 2, remindDays: 1, subtasks: [{ title: '', daysBefore: 1, priority: null, remindDays: 1 }] } }),
@@ -475,7 +539,7 @@ const ACT = {
   swap: e => { if (e.dataset.v === ed.kind) return; const d = ed.d, title = d.title, date = d.date || d.due, time = d.start ?? d.time; newItem(e.dataset.v, { date, time }); ed.d.title = title; drawEditor('.title'); },
   draftPrio: e => { ed.d.priority = +e.dataset.v; drawEditor(); }, phase: e => { ed.d.phase = e.dataset.v; drawEditor(); }, unlink: () => { Object.assign(ed.d, { apptId: null, occDate: null, phase: null }); drawEditor(); },
   draftDone: () => { const d = ed.d; d.done = !d.done; d.doneAt = d.done ? today() : ''; drawEditor(); }, draftSubDone: e => { const s = ed.d.subtasks[e.dataset.k]; s.done = !s.done; s.doneAt = s.done ? today() : ''; drawEditor(); },
-  addSub: () => { const l = ed.d.subtasks; l.push(ed.kind === 'type' ? { title: '', daysBefore: 1, priority: null, remindDays: 1 } : newSub(okDay(ed.d.due) ? ed.d.due : today())); drawEditor(`#sub-${l.length - 1}`); },
+  addSub: e => { const l = ed.d.subtasks; l.push(ed.kind === 'type' ? { title: '', phase: e.dataset.v, daysBefore: 1, priority: null, remindDays: 1 } : newSub(okDay(ed.d.due) ? ed.d.due : today())); drawEditor(`#sub-${l.length - 1}`); },
   delSub: e => { ed.d.subtasks.splice(+e.dataset.k, 1); drawEditor(); },
   apply: () => { applyType(); drawEditor(); }, unapply: () => { const ids = new Set(ed.applied.ids); ed.d.subtasks = ed.d.subtasks.filter(s => !ids.has(s.id)); ed.applied = null; drawEditor(); },
   remindOn: e => { ed.d.remindDays = e.checked ? state.settings.defaultRemind ?? 1 : null; drawEditor(); },
@@ -483,10 +547,13 @@ const ACT = {
   day: e => { const v = +e.dataset.v, r = ed.d.recur; r.days = r.days.includes(v) ? r.days.filter(x => x !== v) : [...r.days, v]; $('#recur').innerHTML = recurForm(ed.d); },
   scope: e => { if (ed.scope === e.dataset.v) return; const clean = !dirty(); ed.scope = e.dataset.v; ed.d.date = ed.scope === 'one' ? ed.occ : ed.seriesDate; if (clean) ed.start = JSON.stringify(ed.d); drawEditor(); },
   apptTask: e => { const id = e.dataset.id, r = leaveAppt(); if (r) editTask(id, r); },
-  addPrep: e => { const ph = e.dataset.v, r = leaveAppt(); if (!r) return; const due = ph === 'after' ? L.add(r.occ, 1) : L.add(r.occ, -1); newItem('task', { swap: false, back: r, task: { apptId: r.id, occDate: r.occ, phase: ph, due: due < today() ? today() : due } }); },
+  addPrep: e => {
+    const ph = e.dataset.v;
+    if (ed.isNew) { ed.d.drafts.push({ id: uid(), phase: ph, title: '', n: 1, priority: 2, remindDays: state.settings.defaultRemind ?? 1, subtasks: [] }); return drawEditor(`#draft-${ed.d.drafts.length - 1}`); }
+    const carry = ed.scope === 'series', r = leaveAppt(); if (!r) return; const due = ph === 'after' ? L.add(r.occ, 1) : L.add(r.occ, -1); newItem('task', { swap: false, back: r, carry, task: { apptId: r.id, occDate: r.occ, phase: ph, due: due < today() ? today() : due } }); },
   saveAsType: () => {
     const d = clone(ed.d), name = d.title.trim() || 'New type', id = uid();
-    const ty = { id, name, priority: d.priority, remindDays: d.remindDays, subtasks: d.subtasks.filter(s => s.title.trim()).map(s => ({ title: s.title.trim(), priority: s.priority, remindDays: s.remindDays, daysBefore: okDay(s.due) && okDay(d.due) ? Math.max(0, L.diff(d.due, s.due)) : 0 })) };
+    const ty = { id, name, priority: d.priority, remindDays: d.remindDays, subtasks: d.subtasks.filter(s => s.title.trim()).map(s => ({ title: s.title.trim(), priority: s.priority, remindDays: s.remindDays, daysBefore: okDay(s.due) && okDay(d.due) ? Math.abs(L.diff(d.due, s.due)) : 0, phase: s.due > d.due ? 'after' : 'before' })) };
     mutate(s => { s.types.push(clone(ty)); }); ed.d.typeId = id; drawEditor(); toast(`Saved as the type “${name}”. Rename it under Task types.`);
   },
 };
@@ -512,9 +579,11 @@ document.addEventListener('input', e => {
   if (!p || !ed) return;
   const keys = p.split('.'), last = keys.pop(), o = keys.reduce((o, k) => o[k], ed.d), k = el.dataset.k, old = o[last];
   o[last] = k === 'num' ? (el.value === '' ? null : +el.value) : k === 'prio' ? (+el.value || null) : k === 'bool' ? el.checked : el.value;
-  if (k === 'prio') el.className = `pr${o[last] || ed.d.priority}`;
+  if (k === 'prio') { const x = keys[0] === 'drafts' ? ed.d.drafts[keys[1]] : ed.d; el.className = `pr${o[last] || x.priority}`; if (keys.length === 2 && keys[0] === 'drafts') drawEditor(`[data-p="${p}"]`); }
+  if (k === 'apptType') { tagAppt(); drawEditor('[data-k=apptType]'); }
   if (k === 'type') { ed.applied = null; if (ed.isNew) applyType(); drawEditor('[data-k=type]'); }
-  if (k === 'freq') { if (o[last] === 'weekly' && !ed.d.recur.days.length) ed.d.recur.days = [L.dow(okDay(ed.d.date) ? ed.d.date : today())]; ed.d.recur.interval ||= 1; $('#recur').innerHTML = recurForm(ed.d); $('#recur select').focus(); }
+  if (k === 'freq') { if (o[last] === 'weekly' && !ed.d.recur.days.length) ed.d.recur.days = [L.dow(okDay(ed.d.date) ? ed.d.date : today())]; ed.d.recur.interval ||= 1; if (ed.d.drafts.length) drawEditor('#recur select'); else { $('#recur').innerHTML = recurForm(ed.d); $('#recur select').focus(); } }
+  if (last === 'due') delete o.off;
   if (last === 'due' && keys.length) delete o.auto; // a date you set yourself stops following the main task
   if (last === 'due' && !keys.length && okDay(el.value)) ed.d.subtasks.forEach((s, n) => { if (s.auto) { s.due = L.templateDue(el.value, s.daysBefore, today()); $('#subdue-' + n).value = s.due; } });
   if (last === 'date' && okDay(el.value)) { const r = ed.d.recur; if (okDay(old) && r.days.length === 1 && r.days[0] === L.dow(old)) r.days = [L.dow(el.value)]; if ($('#recur')) $('#recur').innerHTML = recurForm(ed.d); }
@@ -564,22 +633,32 @@ function ask(title, text, buttons) {
 }
 let bits = [], raf = 0;
 function cheer(main, at, title) {
-  const say = main ? ['Done and dusted', 'That’s a big one finished', 'Task complete', 'Nicely done'] : ['Sub-task done', 'One step closer', 'Good progress'];
+  const say = main ? ['Full steam ahead', 'That’s a big one finished', 'Task complete', 'Running like clockwork'] : ['Sub-task done', 'Another cog turns', 'Good progress'];
+  turns += main ? 5 : 1; requestAnimationFrame(() => document.querySelector('#rail .brand')?.style.setProperty('--turn', `${turns * 72}deg`));
   toast(`${say[Math.floor(Math.random() * say.length)]}: ${title}`, { big: main, ms: main ? 4500 : 3000 });
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const cv = $('#confetti'), colors = ['#d6402b', '#ee7b3a', '#e2a01f', '#f3cf5b', '#2f80b9', '#58b6c9'];
+  const cv = $('#confetti'), colors = ['#b98d43', '#e6c988', '#b5652b', '#8a5a2b', '#d9b56a', '#7d4a22'], cog = new Path2D(GEAR);
   cv.width = innerWidth; cv.height = innerHeight; raise(cv);
-  const burst = (x, y, n, power) => { for (let k = 0; k < n; k++) { const a = Math.random() * Math.PI * 2, v = (.3 + Math.random() * .7) * power; bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - power * .5, r: Math.random() * 6, s: 5 + Math.random() * 6, c: colors[k % colors.length], life: 1 }); } };
+  const burst = (x, y, n, power) => { for (let k = 0; k < n; k++) { const a = Math.random() * Math.PI * 2, v = (.3 + Math.random() * .7) * power; bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - power * .5, r: Math.random() * 6, s: 9 + Math.random() * (main ? 20 : 9), c: colors[k % colors.length], life: 1 }); }
+    for (let k = 0; k < n / 4; k++) bits.push({ steam: true, x: x + (Math.random() - .5) * 40, y, vx: (Math.random() - .5) * 2.5, vy: -1.5 - Math.random() * 3, s: 10 + Math.random() * 14, life: .8 + Math.random() * .3 }); };
   const x = at.left + at.width / 2, y = at.top + at.height / 2;
-  burst(x, y, main ? 90 : 28, main ? 13 : 7);
-  if (main) { burst(innerWidth * .2, innerHeight * .75, 70, 17); burst(innerWidth * .8, innerHeight * .75, 70, 17); }
+  burst(x, y, main ? 60 : 20, main ? 13 : 7);
+  if (main) { burst(innerWidth * .2, innerHeight * .75, 45, 17); burst(innerWidth * .8, innerHeight * .75, 45, 17); }
   cancelAnimationFrame(raf);
   const g = cv.getContext('2d'); let last = performance.now();
   (function step(now) {
     const f = Math.min(3, Math.max(0, (now - last) / 16.7)); last = now;
     g.clearRect(0, 0, cv.width, cv.height);
     bits = bits.filter(b => b.life > 0 && b.y < cv.height + 20);
-    for (const b of bits) { b.vy += .32 * f; b.vx *= .985 ** f; b.x += b.vx * f; b.y += b.vy * f; b.r += .15 * f; b.life -= .009 * f; g.save(); g.globalAlpha = Math.max(0, Math.min(1, b.life * 2)); g.translate(b.x, b.y); g.rotate(b.r); g.fillStyle = b.c; g.fillRect(-b.s / 2, -b.s / 4, b.s, b.s / 2); g.restore(); }
+    for (const b of bits) {
+      if (b.steam) {
+        b.x += b.vx * f; b.y += b.vy * f; b.s += .9 * f; b.life -= .012 * f;
+        const m = g.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.s), a = Math.max(0, Math.min(.75, b.life));
+        m.addColorStop(0, `rgba(255,253,246,${a})`); m.addColorStop(.6, `rgba(214,204,186,${a * .5})`); m.addColorStop(1, 'rgba(214,204,186,0)');
+        g.fillStyle = m; g.beginPath(); g.arc(b.x, b.y, b.s, 0, 7); g.fill(); continue;
+      }
+      b.vy += .32 * f; b.vx *= .985 ** f; b.x += b.vx * f; b.y += b.vy * f; b.r += .15 * f; b.life -= .009 * f; g.save(); g.globalAlpha = Math.max(0, Math.min(1, b.life * 2)); g.translate(b.x, b.y); g.rotate(b.r); g.scale(b.s / 24, b.s / 24); g.translate(-12, -12); g.fillStyle = b.c; g.fill(cog, 'evenodd'); g.lineWidth = 1; g.strokeStyle = '#4d3410'; g.stroke(cog); g.restore();
+    }
     if (bits.length) raf = requestAnimationFrame(step); else cv.hidePopover();
   })(last);
 }
