@@ -24,7 +24,8 @@ cat > "$PLIST" <<XML
 </dict></plist>
 XML
 # Stop a copy started by hand, so the login version can take over the address.
-pkill -u "$(id -u)" -f "^[^ ]*[Pp]ython[^ ]* -u server.py$" 2>/dev/null
+pkill -u "$(id -u)" -f "[Pp]ython[^ ]* -u server.py$" 2>/dev/null
+pkill -u "$(id -u)" -f "[Pp]ython[^ ]* -B -u .*/Planner.app/Contents/Resources/planner/server.py$" 2>/dev/null
 sleep 1
 if launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
   for _ in $(seq 40); do curl -s -m 2 http://localhost:4848/api/ping | grep -q '"brief"' && break; sleep 1; done
@@ -32,4 +33,5 @@ if launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
   echo "Done. Planner now starts at login. You can close this window."
 else
   echo "macOS refused to add Planner to login."
+  exit 1
 fi

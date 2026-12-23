@@ -5,10 +5,13 @@ cd "$(dirname "$0")/.."
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 A="$TMP/Planner.app/Contents"
 mkdir -p "$A/MacOS" "$A/Resources/planner/static" "$TMP/icon.iconset"
-swiftc -O -target "$(uname -m)-apple-macos14.0" mac/main.swift -o "$A/MacOS/Planner"
+# One app for both Apple silicon and Intel Macs.
+for arch in arm64 x86_64; do swiftc -O -target "$arch-apple-macos14.0" mac/main.swift -o "$TMP/$arch" & done
+wait
+lipo -create "$TMP/arm64" "$TMP/x86_64" -o "$A/MacOS/Planner"
 swiftc mac/icon.swift -o "$TMP/icon" && "$TMP/icon" "$TMP/icon.iconset"
 iconutil -c icns "$TMP/icon.iconset" -o "$A/Resources/Planner.icns"
-cp server.py "$A/Resources/planner/"; cp static/* "$A/Resources/planner/static/"
+cp server.py "Start at login.command" "$A/Resources/planner/"; cp static/* "$A/Resources/planner/static/"
 cat > "$A/Info.plist" <<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

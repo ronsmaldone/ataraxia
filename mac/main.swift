@@ -8,6 +8,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     var window: NSWindow!
     var web: WKWebView!
     var loaded = false
+    let loginItem = NSMenuItem(title: "Start at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    let plist = NSHomeDirectory() + "/Library/LaunchAgents/local.planner.plist"
+    let loginCopy = NSHomeDirectory() + "/Library/Application Support/PlannerApp/app"
+    var startsAtLogin: Bool { FileManager.default.fileExists(atPath: plist) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.mainMenu = menu()
@@ -24,7 +28,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         window.setFrameAutosaveName("PlannerWindow")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        connect()
+        loginItem.state = startsAtLogin ? .on : .off
+        guard hasPython() else { return askForPython() }
+        // After an update, refresh the copy that runs at login.
+        if startsAtLogin && !loginCopyIsCurrent() { setLogin(true) { _ in self.connect() } } else { connect() }
     }
 
     // Closing the window keeps the app in the Dock; clicking the icon brings the window back.
@@ -49,8 +56,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         isUp { up in
             if up { self.web.load(URLRequest(url: home)); return }
             // Give the login copy a few seconds after a restart before starting our own.
-            let agent = FileManager.default.fileExists(atPath: NSHomeDirectory() + "/Library/LaunchAgents/local.planner.plist")
-            if attempt == (agent ? 8 : 0) { self.startServer() }
+            if attempt == (self.startsAtLogin ? 8 : 0) { self.startServer() }
             if attempt > 40 { self.failed(); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.connect(attempt + 1) }
         }
@@ -76,12 +82,85 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         if a.runModal() == .alertFirstButtonReturn { connect() } else { NSApp.terminate(nil) }
     }
 
+    // MARK: what Planner needs
+
+    func hasPython() -> Bool {
+        // /usr/bin/python3 is only a placeholder until Apple's command line tools are installed.
+        run("/usr/bin/xcode-select", ["-p"]) == 0 && FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")
+    }
+    func run(_ path: String, _ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path); p.arguments = args
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+    func askForPython() {
+        let a = NSAlert()
+        a.messageText = "Planner needs Apple's command line tools"
+        a.informativeText = "They're free from Apple and include Python, which Planner runs on. Click Install, follow Apple's steps, then come back and click Continue."
+        a.addButton(withTitle: "Install")
+        a.addButton(withTitle: "Continue")
+        a.addButton(withTitle: "Quit")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: _ = run("/usr/bin/xcode-select", ["--install"]); DispatchQueue.main.async { self.askForPython() }
+        case .alertSecondButtonReturn: if hasPython() { connect() } else { DispatchQueue.main.async { self.askForPython() } }
+        default: NSApp.terminate(nil)
+        }
+    }
+
+    // MARK: starting at login
+
+    func loginCopyIsCurrent() -> Bool {
+        guard let mine = Bundle.main.resourcePath.map({ $0 + "/planner" }) else { return true }
+        return ["server.py", "static/index.html", "static/app.css", "static/logic.js", "static/app.js"].allSatisfy {
+            FileManager.default.contentsEqual(atPath: mine + "/" + $0, andPath: loginCopy + "/" + $0)
+        }
+    }
+    func setLogin(_ on: Bool, done: @escaping (Bool) -> Void) {
+        guard let script = Bundle.main.path(forResource: "Start at login", ofType: "command", inDirectory: "planner") else { return done(false) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [script] + (on ? [] : ["--remove"])
+        p.environment = ProcessInfo.processInfo.environment.merging(["PLANNER_NO_OPEN": "1"]) { $1 }
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { p in DispatchQueue.main.async {
+            let ok = p.terminationStatus == 0 && self.startsAtLogin == on
+            self.loginItem.state = self.startsAtLogin ? .on : .off
+            done(ok)
+        } }
+        do { try p.run() } catch { done(false) }
+    }
+    @objc func toggleLogin() {
+        let on = !startsAtLogin
+        setLogin(on) { ok in
+            if !ok { self.loginProblem() }
+            if !on { self.connect() } // removing it stops the shared copy, so start one for this window
+        }
+    }
+    func loginProblem() {
+        let a = NSAlert(); a.messageText = "That setting couldn't be changed"
+        a.informativeText = "Check that Planner is allowed in System Settings, under General, Login Items & Extensions."
+        a.runModal()
+    }
+    func offerLogin() {
+        guard !startsAtLogin, !UserDefaults.standard.bool(forKey: "askedAboutLogin") else { return }
+        UserDefaults.standard.set(true, forKey: "askedAboutLogin")
+        let a = NSAlert()
+        a.messageText = "Start Planner's reminders when you log in?"
+        a.informativeText = "This lets reminders and the Monday 8 am summary arrive even when Planner is closed. You can change it later in the Planner menu."
+        a.addButton(withTitle: "Start at Login")
+        a.addButton(withTitle: "Not Now")
+        a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { self.setLogin(true) { ok in if !ok { self.loginProblem() } } } }
+    }
+
     @objc func reload() { if loaded { web.reload() } else { connect() } }
     @objc func showWindow() { window.makeKeyAndOrderFront(nil) }
 
     // MARK: web view
 
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded = true; offerLogin() }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { loaded = false; connect() }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.reload() }
 
@@ -115,7 +194,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         func item(_ t: String, _ s: Selector, _ k: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.keyEquivalentModifierMask = mods; return i
         }
-        _ = add("Planner", [item("About Planner", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+        _ = add("Planner", [item("About Planner", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(), loginItem, .separator(),
                             item("Hide Planner", #selector(NSApplication.hide(_:)), "h"),
                             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
                             item("Quit Planner", #selector(NSApplication.terminate(_:)), "q")])

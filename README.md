@@ -10,12 +10,18 @@ A personal project planner for the Mac: a calendar for appointments and tasks, a
 
 ## Install
 
-Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`).
+Needs macOS 14 or later.
 
-1. Run `mac/build.sh`, then move the `Planner.app` it makes to Applications.
-2. Double-click **Start at login.command** so reminders arrive even when the app is closed. Run it with `--remove` to undo.
+1. Download **Planner.dmg** from the [latest release](https://github.com/ronsmaldone/planner/releases/latest), open it, and drag Planner to Applications.
+2. Open Planner. macOS will say it can't verify the app, because it isn't registered with Apple. Click **Done**, then go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
+3. If Planner asks for Apple's command line tools (free, and needed to run it), click **Install**.
+4. Choose **Start at Login** when asked, so reminders arrive even when Planner is closed. You can change this later in the Planner menu.
 
-To use it in a browser instead, double-click **Start Planner.command** and go to http://localhost:4848. After changing any files, repeat both install steps.
+To uninstall, turn off **Start at Login** in the Planner menu, quit, and move Planner to the Trash. Your data stays in the folder below until you delete it.
+
+## Build it yourself
+
+`mac/build.sh` makes `Planner.app`, and `mac/installer.sh` makes `Planner.dmg`. To use Planner in a browser without the app, double-click **Start Planner.command** and go to http://localhost:4848.
 
 ## Good to know
 
